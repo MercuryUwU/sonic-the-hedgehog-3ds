@@ -1,7 +1,7 @@
 # make GAME=s1 PLAT=pc|arm|3ds
 GAME ?= s1
 PLAT ?= pc
-VERSION ?= v0.1
+VERSION ?= v1.0
 E := engine
 R := $(E)/runner
 B := build/$(GAME)-$(PLAT)

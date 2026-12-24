@@ -1,6 +1,6 @@
 # Sonic The Hedgehog for 3DS
 
-> **Version 0.2.** Tested on a New 3DS.
+> **Version 1.0.** Tested on a New 3DS.
 
 The Genesis game, recompiled to run directly on the New 3DS. It is not an emulator. 
 
@@ -8,7 +8,7 @@ The Genesis game, recompiled to run directly on the New 3DS. It is not an emulat
 
 ## Download
 
-- [Download 0.2 (.zip)](downloads/Sonic1-3DS-v0.2.zip): `.cia` for FBI and `.3dsx` for the Homebrew Launcher.
+- [Download 1.0 (.zip)](downloads/Sonic1-3DS-v1.0.zip): `.cia` for FBI and `.3dsx` for the Homebrew Launcher.
 
 **No ROM is included.** You need your own copy: Sonic The Hedgehog, first release (REV00), 512 KB, CRC32 `F9394E97`.
 
@@ -19,8 +19,9 @@ Your New 3DS, New 3DS XL or New 2DS XL needs custom firmware (Luma3DS).
 2. Put your ROM (any file name) in `/3ds/Sonic1/` on the SD card.
 3. Install `Sonic1.cia` with FBI, or start `Sonic1.3dsx` from the Homebrew Launcher.
 
-## New in 0.2
+## New in 1.0
 
+- First full release: the same build as 0.2, with a new version number.
 - Much faster drawing and lighter sound; a late picture no longer leaves the game at 30 pictures a second.
 
 ## Controls
