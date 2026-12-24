@@ -6,10 +6,6 @@ The Genesis game, recompiled to run directly on the New 3DS. It is not an emulat
 
 ![cover](images/cover.png)
 
-## Support
-
-Donations are very much appreciated, but never required: ☕ [ko-fi.com/mercuryuwu](https://ko-fi.com/mercuryuwu)
-
 ## Download
 
 - [Download 0.2 (.zip)](downloads/Sonic1-3DS-v0.2.zip): `.cia` for FBI and `.3dsx` for the Homebrew Launcher.
@@ -61,8 +57,6 @@ See [source/BUILD.txt](source/BUILD.txt). It needs your own ROM. Code made from 
 - [Final Fantasy (NES)](https://github.com/MercuryUwU/final-fantasy-3ds)
 - **Sonic The Hedgehog (Genesis)** ⬅ this repo
 - [Sonic The Hedgehog 2 (Genesis)](https://github.com/MercuryUwU/sonic-the-hedgehog-2-3ds)
-- [Metroid Zero Mission (GBA)](https://github.com/MercuryUwU/metroid-zero-mission-3ds)
-- [Metroid Fusion (GBA)](https://github.com/MercuryUwU/metroid-fusion-3ds)
 - [Digimon Rumble Arena (PS1)](https://github.com/MercuryUwU/digimon-rumble-arena-3ds)
 
 ## Credits and licenses
