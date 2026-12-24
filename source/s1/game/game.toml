@@ -1,0 +1,261 @@
+# game.toml — Sonic the Hedgehog (Sega Genesis/Mega Drive, 1991)
+# 68000, 512KB ROM, no SRAM, no mapper
+# CRC32 (JUE REV00): 0xF9394E97
+# Product serial: GM 00001009-00  (header $0180)
+# Internal checksum: $264A         (header $018E)
+# Revision: 00 (original JUE release)
+
+[game]
+output_prefix = "sonic"
+# Verified s1disasm REV00 code labels (includes nested 68000 source files).
+# Regenerate with tools/sonic_disassembly.py --install.
+annotations = "annotations_from_disasm.csv"
+
+# Auto-generated discovery files (regen via tests/tools/gen_disasm_*.py).
+# This game.toml only carries IRREDUCIBLE residual entries — things the
+# extractors can't yet identify from the disasm alone.
+discovery_files = [
+    "sonic1.disasm_seeds.toml",        # Static JSR/BSR targets from sonic.lst
+    "sonic1.disasm_subs.toml",         # Named subroutine labels not in seeds
+    "sonic1.disasm_jumptables.toml",   # PC-indexed jump tables + bra-trampolines
+]
+
+# ---------------------------------------------------------------------------
+# Per-game RAM layout — addresses + state-shape constants the shared
+# runner code reads via g_game_layout (see runner/game_layout.h).
+# Replaces the old Sonic-1-shaped hardcodes in glue.c / main.c /
+# cmd_server.c. Source: s1.sonic.asm (s1disasm REV00).
+# ---------------------------------------------------------------------------
+[ram_layout]
+game_mode      = 0xFFF600   # v_gamemode
+vint_runcount  = 0xFFFE0C   # v_vblank_count (longword, +1 per VBla)
+vint_routine   = 0xFFF62A   # v_vbla_routine (byte, dispatch index)
+plc_pending    = 0xFFF6F8   # v_plc_buffer_count (16-bit; gates RunPLC periodic)
+initial_ssp    = 0xFFFE00   # SSP from reset vector $0
+vbla_stack     = 0xFFD000   # VBlank-handler stack base (Sonic 1 historical)
+intr_stack     = 0xFFD000   # IRQ-handler stack base
+player_object  = 0xFFD000   # Sonic's object slot ($D000 in S1)
+level_modes    = [0x08, 0x0C]   # GM_Demo, GM_Level — gameplay states
+
+# ---------------------------------------------------------------------------
+# Widescreen (16:9) opt-in. Engine renders extra centered columns; the patched
+# disasm widens tile-load / object-cull bounds via the Widescreen_extra RAM
+# word the engine writes each frame (0 = authentic 4:3). Sonic 1 has no
+# 2-player mode, so two_player_addr is omitted (gate disabled).
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+[[widescreen_site]]
+addr = 0x72B24
+kind = "game_hook"
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+[functions]
+extra = [
+    # Disk-state active continuations immediately after WaitForVBlank.
+    # Verified REV00 Level_MainLoop addq.w and SS_MainLoop BSR boundaries.
+    0x003AF0,
+    0x004738,
+    # VBlank handler sub-routines (entered via the V-int dispatch but
+    # their specific shape â€” a per-mode JSR chain â€” isn't a single jump
+    # table).
+    0x000B5E,   # VBla_Music
+    0x000B64,   # VBla_Exit
+
+    # Nemesis decompressor sub-handlers â€” reached via RAM-loaded function
+    # pointers (NemDec_TableSelect's jmp (a3) form), not a static table.
+    0x00145C,   # NemDecMain
+    0x0014C0,   # NemPCD_ProcessCompressedData
+    0x0014C2,   # NemPCD_WritePixel
+    0x0014D6,   # NemPCD_InlineData
+    0x001502,   # NemPCD_WriteRowToVDP
+    0x00150C,   # NemPCD_WriteRowToVDP_XOR
+    0x001518,   # NemPCD_WriteRowToRAM
+    0x001522,   # NemPCD_WriteRowToRAM_XOR
+
+    # Sonic_Find* helper chain â€” interior labels reached via fall-through
+    # the function_finder doesn't promote.
+    0x014C26,   # loc_14C26
+    0x014DDE,   # loc_14DDE
+    0x014DE8,   # Sonic_FindFloor_Quick_UsePos
+    0x014F74,   # Sonic_FindCeiling_Quick_UsePos
+
+    # Animated-art sub-handlers (AniArt_*) â€” reached via
+    # LoadTilesAsYouMove data-driven dispatch.
+    0x01C08A,   # AniArt_GHZ_Bigflower
+    0x01C0C0,   # AniArt_GHZ_Smallflower
+    0x01C150,   # AniArt_MZ_Magma
+    0x01C1AE,   # AniArt_MZ_Torch
+    0x01C2F4,   # AniArt_Ending_SmallFlower
+    0x01C33C,   # AniArt_Ending_Flower3
+    0x01C37A,   # AniArt_Ending_Flower4
+
+    # Misc object/handler entries that runtime dispatch_misses.toml
+    # surfaced but no extractor catches statically. Most likely indexed
+    # via a table shape we don't yet recognize (RAM-pointer-driven
+    # dispatch, dc.b stride-1 tables, etc.).
+    0x005328,
+    0x006304,
+    0x006490,
+    0x006492,
+    0x00649A,
+    0x00649C,
+    0x006DAA,
+    0x0070D0,
+    0x007A48,   # level/object sub-handler (frame 187)
+    0x007F74,
+    0x007F76,
+    0x007F9E,
+    0x007FBC,
+    0x007FCC,
+    0x007FE4,
+    0x008076,
+    0x0080BA,
+    0x00856E,
+    0x00957C,
+    0x00961A,
+    0x00983C,
+    0x0098D2,
+    0x00DDD2,
+    0x00DE14,
+    0x00DE88,
+    0x00DEA8,
+    0x00DEAE,
+    0x01010E,
+    0x0103F2,
+    0x0103F4,   # FBlock_Action .type01 indexed entry
+    0x010400,   # FBlock_Action .type02 indexed entry
+    0x010422,
+    0x010A68,   # BigSpikeBall .type03 indexed entry
+    0x012310,   # Gargoyle object mapping
+
+    # Sound driver â€” CoordFlag sub-handlers not in the dispatched table.
+    0x072AD4,   # cfFlag sub-handler
+    0x072AD8,   # cfFlag sub-handler
+]
+
+# Blacklist: addresses boundary-split would otherwise promote to function
+# entries but the disasm marks as data. Keeps func_XXXXXX bodies from
+# being emitted for non-code addresses (verified against L1 fixture).
+blacklist = [
+    0x007E2A,
+    0x00A046,
+    # .convertArray â€” interior label of ConvertCollisionArray that
+    # boundary-split promoted but nothing actually calls.
+    0x014CA2,
+]
+
+# Debug flight must not acquire a teleporter's persistent control lock.
+# Optional access uses the stock REV00 title, level and Special Stage gates.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

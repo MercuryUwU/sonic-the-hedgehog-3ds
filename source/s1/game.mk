@@ -1,0 +1,5 @@
+GAME_SRC :=
+PORT_NAME := Sonic1
+PORT_TITLE := Sonic The Hedgehog
+PORT_CODE := CTR-P-SNC1
+PORT_UID := 0xF8D01

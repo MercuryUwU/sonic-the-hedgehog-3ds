@@ -1,0 +1,34 @@
+Sonic 1 and Sonic 2 (Genesis) for New 3DS, v0.2, 2026-12-23. Native recompilation, no emulation of the 68000.
+Base: mstan/segagenesisrecomp, SonicTheHedgehogRecomp, SonicTheHedgehog2Recomp (commits in base-commits.txt).
+Licence: PolyForm Noncommercial 1.0.0, so free and non-commercial only. s2disasm (sonicretro) is used for addresses.
+
+The generated code (s1/gen, s1/genz80, s2/gen, s2/genz80) is made from the ROM and is not in this repository.
+Neither CIA holds a ROM, but both hold machine code made from one.
+
+Layout: engine/ = segagenesisrecomp with its submodules + engine.patch (patch -p2 inside engine/).
+host/main_3ds.c = 3DS app, host/host.c = engine wrapper shared with the PC test program host/main_pc.c.
+1. Generate, per game, inside s1/game or s2/game, with the user's own ROM:
+   GenesisRecomp <rom> --game game.toml --output-dir ../gen
+   python3 -B engine/tools/z80/prepare.py --rom <rom> --recipe z80.json --output ../genz80 --compiler GenesisZ80Recomp
+2. make GAME=s1|s2 PLAT=3ds all DEVKITPRO=.. MAKEROM=.. BANNERTOOL=..     (PLAT=pc: headless test, PLAT=arm: qemu)
+
+Sonic 2 addresses: the base expects Rev A; the supported ROM is Rev B. s2disasm was built as Rev A (byte-exact) and as
+gameRevision=2 with scripts/s2edit.py, s2edit_ram.py and a "move.l #'SEGA',($FFFFE4)" line; scripts/s2map.py maps every
+label and jump table to the ROM (83445 of 83446 anchors agree).
+
+Engine changes: fixed-address game stack (save states hold it), sound chip writes handed to another core,
+genesis_vdp_fast.h (tile-row scanline renderer; -DGVDP_FAST_CHECK=1 compares each line with the original renderer).
+v0.2, for speed: lines are painted on the third core with the game's
+core helping (genesis_vdp_fast.h queue; 2-player interlace and shadow/highlight too), Z80 idle loops are counted instead
+of run, ymfm and the PSG work in blocks, and a late picture no longer leaves the port at 30 pictures a second
+(main_3ds.c, "Catching up"). Threads on core 2: picture 0x18 (highest allowed), sound 0x19, log 0x3A.
+Save states only load in the exact build that made them (build time is in the header).
+
+Checked: PC, 9000 frames of attract mode per game + scripted play: no missed code address, no Z80 fallback,
+about 3.9 million scanlines identical to the original renderer. Azahar, about a minute each: picture, touch, buttons,
+Save, Load; Sonic 1 also loaded a save after a restart. Sound level checked on PC only, nobody has listened to it.
+v0.2: 6000 scripted frames of each game, RAM and VDP digests, sound and pictures identical to v0.1, also with the
+drawing thread; 1.5 million lines incl. 2 players compared with the original renderer. Azahar, levels: 57-60 pictures
+a second, no sound gaps after the first seconds. Azahar's timing is only a rough guide.
+NOT yet known: speed on a real New 3DS (log.txt: after 10 s, then every 20 s). Nobody has listened to the sound.
+Ids: Sonic 1 0xF8D01, Sonic 2 0xF8D02.

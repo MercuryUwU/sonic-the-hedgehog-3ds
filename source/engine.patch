@@ -1,0 +1,1196 @@
+diff -ru --unidirectional-new-file '--exclude=.git' '--exclude=*.o' s/segagenesisrecomp/external/shared-cores/sega-psg-core/src/genesis.c w/engine/external/shared-cores/sega-psg-core/src/genesis.c
+--- s/segagenesisrecomp/external/shared-cores/sega-psg-core/src/genesis.c	2026-12-23 13:04:47.952480802 +0000
++++ w/engine/external/shared-cores/sega-psg-core/src/genesis.c	2026-12-23 20:39:52.175113173 +0000
+@@ -239,16 +239,10 @@
+     for(unsigned p=0;steps;++p,steps>>=1)if(steps&1u)bits=sn_linear_apply(ctx, ctx->powers[p],bits);
+     return bits;
+ }
+-static int sn_silent_span(PSGContext *ctx, SN76489 *p,int16_t *out,size_t samples)
++/* `samples` steps of the noise channel's counters at once */
++static void sn_noise_span(PSGContext *ctx, SN76489 *p,unsigned samples)
+ {
+-    if(p->vol[0]!=15||p->vol[1]!=15||p->vol[2]!=15||p->vol[3]!=15||
+-       p->lpf_y||p->lpf_prev||p->noise_ff>1||p->noise_out>1||
+-       p->tone_out[0]>1||p->tone_out[1]>1||p->tone_out[2]>1)return 0;
+-    for(unsigned i=0;i<3;++i) {
+-        unsigned period=p->tone_period[i]?p->tone_period[i]:1u;
+-        p->tone_out[i]^=(uint8_t)(sn_counter_span(ctx, &p->tone_counter[i],period,(unsigned)samples)&1u);
+-    }
+-    unsigned edges=sn_counter_span(ctx, &p->noise_counter,(unsigned)sn_noise_reload(ctx, p),(unsigned)samples);
++    unsigned edges=sn_counter_span(ctx, &p->noise_counter,(unsigned)sn_noise_reload(ctx, p),samples);
+     unsigned shifts=(edges+(p->noise_ff?0u:1u))/2u;
+     p->noise_ff^=(uint8_t)(edges&1u);
+     if(shifts) {
+@@ -261,6 +255,17 @@
+          * Preserve that stale output until an actual rising clock edge. */
+         p->noise_out=(uint8_t)(p->lfsr&1u);
+     }
++}
++static int sn_silent_span(PSGContext *ctx, SN76489 *p,int16_t *out,size_t samples)
++{
++    if(p->vol[0]!=15||p->vol[1]!=15||p->vol[2]!=15||p->vol[3]!=15||
++       p->lpf_y||p->lpf_prev||p->noise_ff>1||p->noise_out>1||
++       p->tone_out[0]>1||p->tone_out[1]>1||p->tone_out[2]>1)return 0;
++    for(unsigned i=0;i<3;++i) {
++        unsigned period=p->tone_period[i]?p->tone_period[i]:1u;
++        p->tone_out[i]^=(uint8_t)(sn_counter_span(ctx, &p->tone_counter[i],period,(unsigned)samples)&1u);
++    }
++    sn_noise_span(ctx, p,(unsigned)samples);
+     memset(out,0,samples*sizeof *out);
+     return 1;
+ }
+@@ -300,8 +305,38 @@
+                 memset(ctx->s_aud_raw+ctx->s_scratch_write,0,chunk*sizeof *ctx->s_aud_raw);
+             }
+         } else if(ctx->s_aud.mask==15) {
+-            for(size_t i=0;i<chunk;i++)
+-                ctx->s_scratch[ctx->s_scratch_write+i]=sn_render_sample(ctx, &ctx->s_sn,ctx->s_raw_scratch+ctx->s_scratch_write+i);
++            /* 3DS port: until an audible counter runs out the mix stays the same and only
++             * the filter moves. Same samples as sn_render_sample one by one. */
++            SN76489 *p=&ctx->s_sn;
++            int16_t *out=ctx->s_scratch+ctx->s_scratch_write,*raw=ctx->s_raw_scratch+ctx->s_scratch_write;
++            for(size_t i=0;i<chunk;) {
++                const int32_t mix=sn_step_mix(ctx, p,NULL);
++                raw[i]=(int16_t)mix;out[i]=sn_filter_sample(ctx, mix,&p->lpf_prev,&p->lpf_y);i++;
++                int32_t span=p->vol[3]!=15?p->noise_counter:0x7fffffff;
++                for(int k=0;k<3;k++)if(p->vol[k]!=15 && p->tone_counter[k]<span)span=p->tone_counter[k];
++                span--;
++                if(span>(int32_t)(chunk-i))span=(int32_t)(chunk-i);
++                if(span<=0)continue;
++                if(p->vol[3]!=15)p->noise_counter-=span;
++                else sn_noise_span(ctx, p,(unsigned)span);   /* before tone 2 moves: only its period counts */
++                for(int k=0;k<3;k++) {
++                    if(p->vol[k]!=15)p->tone_counter[k]-=span;
++                    else p->tone_out[k]^=(uint8_t)(sn_counter_span(ctx, &p->tone_counter[k],p->tone_period[k]?p->tone_period[k]:1u,(unsigned)span)&1u);
++                }
++                const int32_t in=2*mix*SN_LPF_SAMPLE_MAGIC;
++                int32_t y=p->lpf_y;
++                if(mix>=-32000 && mix<=32000)                 /* the sum fits 32 bits, and y can't clip */
++                    for(;span>0;span--,i++) {
++                        y=(in+y*SN_LPF_OUTPUT_MAGIC)/65536;
++                        raw[i]=(int16_t)mix;out[i]=(int16_t)y;
++                    }
++                else for(;span>0;span--,i++) {
++                    int32_t v=(int32_t)(((int64_t)in+(int64_t)y*SN_LPF_OUTPUT_MAGIC)/65536);
++                    y=v>32767?32767:v< -32768?-32768:v;
++                    raw[i]=(int16_t)mix;out[i]=(int16_t)y;
++                }
++                p->lpf_y=y;
++            }
+             if(ctx->s_aud_separate) {
+                 memcpy(ctx->s_aud_scratch+ctx->s_scratch_write,ctx->s_scratch+ctx->s_scratch_write,chunk*sizeof *ctx->s_scratch);
+                 memcpy(ctx->s_aud_raw+ctx->s_scratch_write,ctx->s_raw_scratch+ctx->s_scratch_write,chunk*sizeof *ctx->s_raw_scratch);
+diff -ru --unidirectional-new-file '--exclude=.git' '--exclude=*.o' s/segagenesisrecomp/external/z80-recomp-core/include/sms_runtime.h w/engine/external/z80-recomp-core/include/sms_runtime.h
+--- s/segagenesisrecomp/external/z80-recomp-core/include/sms_runtime.h	2026-12-23 13:04:47.967204598 +0000
++++ w/engine/external/z80-recomp-core/include/sms_runtime.h	2026-12-23 20:16:54.230453601 +0000
+@@ -56,6 +56,13 @@
+ 
+ /* ---- Bus / I/O surface (implemented by the runner) ----------------------- */
+ uint8_t  sms_read8 (uint16_t addr);
++#if GENESIS_Z80_DIRECT_RAM
++/* Reads of the 8 KB sound RAM (the code guards, mostly) without a call. */
++#include "video/genesis_machine.h"
++static inline uint8_t sms_read8_direct(uint16_t addr)
++{ return addr < 0x4000u ? g_machine.bus.z80_ram[addr & 0x1FFFu] : (sms_read8)(addr); }
++#define sms_read8(a) sms_read8_direct(a)
++#endif
+ void     sms_write8(uint16_t addr, uint8_t val);
+ uint8_t  sms_io_in (uint8_t port);
+ void     sms_io_out(uint8_t port, uint8_t val);
+diff -ru --unidirectional-new-file '--exclude=.git' '--exclude=*.o' s/segagenesisrecomp/runner/audio/event_queue.c w/engine/runner/audio/event_queue.c
+--- s/segagenesisrecomp/runner/audio/event_queue.c	2026-12-23 13:04:27.487280935 +0000
++++ w/engine/runner/audio/event_queue.c	2026-12-23 15:19:45.846703552 +0000
+@@ -17,8 +17,9 @@
+ #define QUEUE_CAP 262144
+ 
+ static AudioEvent s_ring[QUEUE_CAP];
+-static size_t     s_head = 0;  /* producer writes here */
+-static size_t     s_tail = 0;  /* consumer reads here */
++static uint32_t   s_push_total;   /* writes queued since start */
++static volatile size_t s_head = 0;  /* producer writes here */
++static volatile size_t s_tail = 0;  /* consumer reads here */
+ static size_t     s_overflow_count = 0;
+ /* AudioEvent has host padding which is not part of the pending write. Ring
+  * slots and mixer scratch can retain different padding after a restore, even
+@@ -152,6 +153,7 @@
+     else                                    /* FM ports 0..3 map 1:1 to a&3 */
+         snd_trace_chip(CHIP_FM, port, value);
+ 
++#ifndef GENESIS_EXTERNAL_AUDIO
+     /* Always-on WHOLE-RUN write-stream dump for the render-differential measurement
+      * (env GENESIS_AUDIO_WRITEDUMP=<path>, chip_ring format so tools/synth_replay
+      * consumes it directly). Unlike the bounded chip_trace ring, this is the full
+@@ -177,6 +179,7 @@
+         }
+     }
+ 
++#endif
+     size_t next_head = (s_head + 1) % QUEUE_CAP;
+     if (next_head == s_tail) {
+         s_overflow_count++;
+@@ -188,8 +191,11 @@
+     s_ring[s_head].cycle_stamp = cycle_stamp;
+     s_ring[s_head].port        = port;
+     s_ring[s_head].value       = value;
++    __sync_synchronize();      /* publish the slot before the index */
+     s_head = next_head;
++    s_push_total++;
+ }
++uint32_t audio_event_push_total(void) { return s_push_total; }
+ 
+ int audio_event_pop(AudioEvent *out)
+ {
+diff -ru --unidirectional-new-file '--exclude=.git' '--exclude=*.o' s/segagenesisrecomp/runner/external/ymfm/src/ymfm_fm.h w/engine/runner/external/ymfm/src/ymfm_fm.h
+--- s/segagenesisrecomp/runner/external/ymfm/src/ymfm_fm.h	2026-12-23 13:04:27.550854399 +0000
++++ w/engine/runner/external/ymfm/src/ymfm_fm.h	2026-12-23 20:37:39.147604964 +0000
+@@ -164,6 +164,8 @@
+ template<class RegisterType>
+ class fm_operator
+ {
++	template<class T> friend class fm_channel;       // for run_block
++
+ 	// "quiet" value, used to optimize when we can skip doing work
+ 	static constexpr uint32_t EG_QUIET = 0x380;
+ 
+@@ -282,6 +284,10 @@
+ 	// master clocking function
+ 	void clock(uint32_t env_counter, int32_t lfo_raw_pm);
+ 
++	// 3DS port: many samples at once, see ymfm_fm.ipp
++	bool plain() const;
++	void run_block(uint32_t const *env_counter, uint32_t count, bool sound, output_data *output);
++
+ 	// specific 2-operator and 4-operator output handlers
+ 	void output_2op(output_data &output, uint32_t rshift, int32_t clipmax) const;
+ 	void output_4op(output_data &output, uint32_t rshift, int32_t clipmax) const;
+@@ -372,6 +378,9 @@
+ 	// master clocking function
+ 	uint32_t clock(uint32_t chanmask);
+ 
++	// 3DS port: many samples at once, see ymfm_fm.ipp
++	uint32_t run_block(output_data *output, uint32_t count, uint32_t sounding);
++
+ 	// compute sum of channel outputs
+ 	void output(output_data &output, uint32_t rshift, int32_t clipmax, uint32_t chanmask) const;
+ 
+diff -ru --unidirectional-new-file '--exclude=.git' '--exclude=*.o' s/segagenesisrecomp/runner/external/ymfm/src/ymfm_fm.ipp w/engine/runner/external/ymfm/src/ymfm_fm.ipp
+--- s/segagenesisrecomp/runner/external/ymfm/src/ymfm_fm.ipp	2026-12-23 13:04:27.550854399 +0000
++++ w/engine/runner/external/ymfm/src/ymfm_fm.ipp	2026-12-23 20:38:54.126894591 +0000
+@@ -1322,6 +1322,187 @@
+ 
+ 
+ //-------------------------------------------------
++//  3DS port: many samples of one 4-operator channel
++//  at once, with everything that can't change
++//  between register writes worked out beforehand.
++//  Same values as clock() + output_4op() + the
++//  OPN2's per-channel DAC step, which plain() has
++//  to allow: no SSG-EG and no LFO
++//-------------------------------------------------
++
++template<class RegisterType>
++bool fm_channel<RegisterType>::plain() const
++{
++	for (auto *op : m_op)
++		if (m_regs.op_ssg_eg_enable(op->m_opoffs) || op->m_cache.phase_step == opdata_cache::PHASE_STEP_DYNAMIC)
++			return false;
++	return true;
++}
++
++template<class RegisterType>
++void fm_channel<RegisterType>::run_block(uint32_t const *env_counter, uint32_t count, bool sound, output_data *output)
++{
++	uint32_t phase[4], step[4], level[4];
++	bool quiet[4];
++	uint32_t const am_offset = m_regs.lfo_am_offset(m_choffs);
++	for (int k = 0; k < 4; k++)
++	{
++		auto &op = *m_op[k];
++		op.m_ssg_inverted = false;
++		phase[k] = op.m_phase;
++		step[k] = op.m_cache.phase_step;
++		quiet[k] = op.m_env_attenuation > op.EG_QUIET;
++		level[k] = op.envelope_attenuation(am_offset) << 2;
++	}
++	uint32_t const algorithm = m_regs.ch_algorithm(m_choffs);
++	uint32_t const feedback = m_regs.ch_feedback(m_choffs);
++	int32_t const left = m_regs.ch_output_0(m_choffs) ? -1 : 0, right = m_regs.ch_output_1(m_choffs) ? -1 : 0;
++	uint16_t const *const wave = m_op[0]->m_cache.waveform;     // OPN has one waveform
++	int32_t fb0 = m_feedback[0], fb1 = m_feedback[1], fbin = m_feedback_in;
++
++	auto volume = [&](int k, int32_t mod) -> int32_t {
++		if (quiet[k])
++			return 0;
++		uint32_t s = wave[((phase[k] >> 10) + mod) & (RegisterType::WAVEFORM_LENGTH - 1)];
++		int32_t v = attenuation_to_volume((s & 0x7fff) + level[k]);
++		return (s & 0x8000) ? -v : v;
++	};
++	auto clip = [](int32_t v) -> int32_t { return v < -257 ? -257 : v > 256 ? 256 : v; };
++	auto step_dac = [](int32_t v) -> int32_t { return v < 0 ? v - 3 : v + 4; };
++
++	for (uint32_t i = 0; i < count; i++)
++	{
++		fb0 = fb1;
++		fb1 = fbin;
++		if ((env_counter[i] & 3) == 0)
++			for (int k = 0; k < 4; k++)
++			{
++				auto &op = *m_op[k];
++				uint32_t const before = op.m_env_attenuation;
++				op.clock_envelope(env_counter[i] >> 2);
++				if (op.m_env_attenuation != before)
++				{
++					quiet[k] = op.m_env_attenuation > op.EG_QUIET;
++					level[k] = op.envelope_attenuation(am_offset) << 2;
++				}
++			}
++		phase[0] += step[0]; phase[1] += step[1]; phase[2] += step[2]; phase[3] += step[3];
++		if (!sound)
++			continue;
++
++		int32_t const o1 = fbin = volume(0, feedback ? (fb0 + fb1) >> (10 - feedback) : 0);
++		int32_t result = 0;
++		if (left | right)
++		{
++			int32_t o2, o3;
++			switch (algorithm)
++			{
++			case 0:
++				if (quiet[3]) break;
++				o2 = volume(1, o1 >> 1); o3 = volume(2, o2 >> 1);
++				result = volume(3, o3 >> 1) >> 5;
++				break;
++			case 1:
++				if (quiet[3]) break;
++				o2 = volume(1, 0); o3 = volume(2, (o1 + o2) >> 1);
++				result = volume(3, o3 >> 1) >> 5;
++				break;
++			case 2:
++				if (quiet[3]) break;
++				o2 = volume(1, 0); o3 = volume(2, o2 >> 1);
++				result = volume(3, (o1 + o3) >> 1) >> 5;
++				break;
++			case 3:
++				if (quiet[3]) break;
++				o2 = volume(1, o1 >> 1); o3 = volume(2, 0);
++				result = volume(3, (o2 + o3) >> 1) >> 5;
++				break;
++			case 4:
++				o2 = volume(1, o1 >> 1); o3 = quiet[3] ? 0 : volume(2, 0);
++				result = clip((volume(3, o3 >> 1) >> 5) + (o2 >> 5));
++				break;
++			case 5:
++				o2 = volume(1, o1 >> 1); o3 = volume(2, o1 >> 1);
++				result = clip(clip((volume(3, o1 >> 1) >> 5) + (o2 >> 5)) + (o3 >> 5));
++				break;
++			case 6:
++				o2 = volume(1, o1 >> 1); o3 = volume(2, 0);
++				result = clip(clip((volume(3, 0) >> 5) + (o2 >> 5)) + (o3 >> 5));
++				break;
++			default:
++				o2 = volume(1, 0); o3 = volume(2, 0);
++				result = clip(clip(clip((volume(3, 0) >> 5) + (o1 >> 5)) + (o2 >> 5)) + (o3 >> 5));
++				break;
++			}
++		}
++		output[i].data[0] += step_dac(result & left);
++		output[i].data[1] += step_dac(result & right);
++	}
++
++	for (int k = 0; k < 4; k++)
++		m_op[k]->m_phase = phase[k];
++	m_feedback[0] = fb0;
++	m_feedback[1] = fb1;
++	m_feedback_in = fbin;
++}
++
++// adds `count` samples of the first `sounding` channels to output; returns how
++// many it did, 0 when the next sample has to go the general way
++template<class RegisterType>
++uint32_t fm_engine_base<RegisterType>::run_block(output_data *output, uint32_t count, uint32_t sounding)
++{
++	uint32_t env_counter[64];
++	if (m_regs.lfo_enable())
++		return 0;
++	bool const changed = m_modified_channels != 0 || m_prepare_count >= 4096;
++	if (changed)
++	{
++		// as in clock(); harmless to do again if this ends up going that way
++		m_active_channels = 0;
++		for (uint32_t chnum = 0; chnum < CHANNELS; chnum++)
++			if (m_channel[chnum]->prepare())
++				m_active_channels |= 1 << chnum;
++	}
++	for (auto &chan : m_channel)
++		if (!chan->plain())
++			return 0;
++	count = std::min<uint32_t>(count, 64);
++	if (changed)
++	{
++		m_modified_channels = 0;
++		m_prepare_count = count - 1;                    // the first sample's clock leaves it at 0
++	}
++	else
++	{
++		count = std::min<uint32_t>(count, 4096 - m_prepare_count);
++		m_prepare_count += count;
++	}
++	m_total_clocks += count;
++	m_regs.clock_noise_and_lfo();
++	for (uint32_t i = 0; i < count; i++)
++	{
++		if (bitfield(++m_env_counter, 0, 2) == RegisterType::EG_CLOCK_DIVIDER)
++			m_env_counter += 4 - RegisterType::EG_CLOCK_DIVIDER;
++		env_counter[i] = m_env_counter;
++	}
++	int32_t still = 0;
++	for (uint32_t chnum = 0; chnum < CHANNELS; chnum++)
++	{
++		bool const sound = chnum < sounding && bitfield(m_active_channels, chnum);
++		if (chnum < sounding && !sound)
++			still += 4;                                 // a silent channel's DAC step
++		m_channel[chnum]->run_block(env_counter, count, sound, output);
++	}
++	for (uint32_t i = 0; i < count && still; i++)
++	{
++		output[i].data[0] += still;
++		output[i].data[1] += still;
++	}
++	return count;
++}
++
++
++//-------------------------------------------------
+ //  output - compute a sum over the relevant
+ //  channels
+ //-------------------------------------------------
+diff -ru --unidirectional-new-file '--exclude=.git' '--exclude=*.o' s/segagenesisrecomp/runner/external/ymfm/src/ymfm_opn.cpp w/engine/runner/external/ymfm/src/ymfm_opn.cpp
+--- s/segagenesisrecomp/runner/external/ymfm/src/ymfm_opn.cpp	2026-12-23 13:04:27.550854399 +0000
++++ w/engine/runner/external/ymfm/src/ymfm_opn.cpp	2026-12-23 20:38:54.127153953 +0000
+@@ -2384,6 +2384,32 @@
+ {
+ 	for (uint32_t samp = 0; samp < numsamples; samp++, output++)
+ 	{
++		// 3DS port: whole blocks where nothing changes from sample to sample
++		{
++			uint32_t const want = std::min<uint32_t>(numsamples - samp, 64);
++			for (uint32_t i = 0; i < want; i++)
++				output[i].clear();
++			uint32_t const done = m_fm.run_block(output, want, m_dac_enable ? 5 : 6);
++			if (done != 0)
++			{
++				int32_t left = 0, right = 0;
++				if (m_dac_enable)
++				{
++					int32_t dacval = dac_discontinuity(int16_t(m_dac_data << 7) >> 7);
++					left = m_fm.regs().ch_output_0(0x102) ? dacval : dac_discontinuity(0);
++					right = m_fm.regs().ch_output_1(0x102) ? dacval : dac_discontinuity(0);
++				}
++				for (uint32_t i = 0; i < done; i++)
++				{
++					output[i].data[0] = ((output[i].data[0] + left) * 128) * 64 / (6 * 65);
++					output[i].data[1] = ((output[i].data[1] + right) * 128) * 64 / (6 * 65);
++				}
++				samp += done - 1;
++				output += done - 1;
++				continue;
++			}
++		}
++
+ 		// clock the system
+ 		m_fm.clock(fm_engine::ALL_CHANNELS);
+ 
+diff -ru --unidirectional-new-file '--exclude=.git' '--exclude=*.o' s/segagenesisrecomp/runner/fiber_compat.c w/engine/runner/fiber_compat.c
+--- s/segagenesisrecomp/runner/fiber_compat.c	2026-12-23 13:04:27.550854399 +0000
++++ w/engine/runner/fiber_compat.c	2026-12-23 15:24:40.106042917 +0000
+@@ -37,6 +37,8 @@
+ 
+ #if defined(_WIN32)
+ #  include <windows.h>
++#elif defined(GENESIS_FIXED_FIBER_MAP)
++/* static memory: no OS mapping calls */
+ #else
+ #  include <sys/mman.h>
+ #  include <unistd.h>
+@@ -93,6 +95,24 @@
+     uint32_t reserved;
+ } FiberSnapHeader;
+ 
++#if defined(GENESIS_FIXED_FIBER_MAP)
++/* A suspended stack also holds fiber_impl pointers: fixed addresses again. */
++static fiber_impl s_impl_pool[2];
++static void *impl_alloc(size_t n, size_t size)
++{
++    (void)n; (void)size;
++    for (int i = 0; i < 2; i++) if (!s_impl_pool[i].magic) {
++        memset(&s_impl_pool[i], 0, sizeof s_impl_pool[i]);
++        return &s_impl_pool[i];
++    }
++    return NULL;
++}
++static void impl_free(void *p) { ((fiber_impl *)p)->magic = 0; }
++#else
++#define impl_alloc calloc
++#define impl_free  free
++#endif
++
+ /* Cooperative and single-threaded: plain statics are correct. */
+ static fiber_impl *s_thread  = NULL;
+ static fiber_impl *s_current = NULL;
+@@ -112,6 +132,8 @@
+     SYSTEM_INFO si;
+     GetSystemInfo(&si);
+     return si.dwPageSize ? (size_t)si.dwPageSize : 4096u;
++#elif defined(GENESIS_FIXED_FIBER_MAP)
++    return 4096u;
+ #else
+     long p = sysconf(_SC_PAGESIZE);
+     return p > 0 ? (size_t)p : 4096u;
+@@ -159,6 +181,17 @@
+ 
+ /* ---- mapping ------------------------------------------------------------- */
+ 
++#if defined(GENESIS_FIXED_FIBER_MAP)
++/* One game fiber at a link-time address and no MMU guard: a save state holds
++ * raw stack addresses, so the stack must sit in the same place every launch. */
++static unsigned char s_fixed_map[GENESIS_FIXED_FIBER_MAP] __attribute__((aligned(65536)));
++static unsigned char *os_map(size_t size, size_t guard_off, size_t guard_size)
++{
++    (void)guard_off; (void)guard_size;
++    return size <= sizeof s_fixed_map ? s_fixed_map : NULL;
++}
++static void os_unmap(unsigned char *m, size_t size) { (void)m; (void)size; }
++#else
+ static unsigned char *os_map(size_t size, size_t guard_off, size_t guard_size)
+ {
+ #if defined(_WIN32)
+@@ -192,6 +225,7 @@
+     munmap(m, size);
+ #endif
+ }
++#endif /* GENESIS_FIXED_FIBER_MAP */
+ 
+ /* ---- minicoro glue -------------------------------------------------------- */
+ 
+@@ -267,7 +301,7 @@
+     fiber_require_no_shadow_stack();
+     if (s_thread)
+         return (fiber_t)s_thread;
+-    fiber_impl *f = (fiber_impl *)calloc(1, sizeof *f);
++    fiber_impl *f = (fiber_impl *)impl_alloc(1, sizeof *f);
+     if (!f) return NULL;
+     f->magic = FIBER_IMPL_MAGIC;
+     f->is_thread = 1;
+@@ -288,7 +322,7 @@
+ 
+     size_t guard = align_up(FIBER_GUARD_BYTES > page ? FIBER_GUARD_BYTES : page, page);
+ 
+-    fiber_impl *f = (fiber_impl *)calloc(1, sizeof *f);
++    fiber_impl *f = (fiber_impl *)impl_alloc(1, sizeof *f);
+     if (!f) return NULL;
+     f->magic       = FIBER_IMPL_MAGIC;
+     f->entry       = entry;
+@@ -298,12 +332,12 @@
+     f->header_size = header;
+     f->map_size    = header + guard + stack_size;
+     f->map         = os_map(f->map_size, header, guard);
+-    if (!f->map) { free(f); return NULL; }
++    if (!f->map) { impl_free(f); return NULL; }
+     f->stack_lo  = (uintptr_t)(f->map + header + guard);
+     f->stack_top = (uintptr_t)(f->map + f->map_size);
+     if (fiber_init_coro(f) != 0) {
+         os_unmap(f->map, f->map_size);
+-        free(f);
++        impl_free(f);
+         return NULL;
+     }
+     return (fiber_t)f;
+@@ -345,14 +379,14 @@
+     mco_uninit(f->co);
+     os_unmap(f->map, f->map_size);
+     f->magic = 0;
+-    free(f);
++    impl_free(f);
+ }
+ 
+ void fiber_revert_thread(void)
+ {
+     if (s_thread && s_current == s_thread) {
+         s_thread->magic = 0;
+-        free(s_thread);
++        impl_free(s_thread);
+         s_thread = NULL;
+         s_current = NULL;
+     }
+diff -ru --unidirectional-new-file '--exclude=.git' '--exclude=*.o' s/segagenesisrecomp/runner/genesis_stage.h w/engine/runner/genesis_stage.h
+--- s/segagenesisrecomp/runner/genesis_stage.h	2026-12-23 13:04:27.550854399 +0000
++++ w/engine/runner/genesis_stage.h	2026-12-23 15:40:08.605051188 +0000
+@@ -88,7 +88,9 @@
+ extern uint64_t     g_gstage_ticks[2][GSTAGE_COUNT];
+ extern uint64_t     g_gstage_fine_ticks[2][GSTAGE_COUNT];  /* the marked ticks only */
+ extern int          g_gstage_fine;     /* this tick marks per-scanline stages */
++#ifndef GSTAGE_FINE_PERIOD
+ #define GSTAGE_FINE_PERIOD 8u
++#endif
+ extern uint64_t     g_gunit[2][GUNIT_COUNT];
+ 
+ uint64_t genesis_stage_clock_portable(void);   /* host monotonic ticks */
+diff -ru --unidirectional-new-file '--exclude=.git' '--exclude=*.o' s/segagenesisrecomp/runner/glue.c w/engine/runner/glue.c
+--- s/segagenesisrecomp/runner/glue.c	2026-12-23 13:04:27.550854399 +0000
++++ w/engine/runner/glue.c	2026-12-23 15:17:49.055347987 +0000
+@@ -521,9 +521,11 @@
+ 
+ /* Engine-owned game fiber stack: fully committed, guard page below, never
+  * moved or reallocated for the life of the process (fiber_compat.h). */
++#ifndef GAME_FIBER_STACK_SIZE
+ #define GAME_FIBER_STACK_SIZE    (32u * 1024u * 1024u)
+-#define GAME_FIBER_STACK_WARN_STEP (1024u * 1024u)
+-#define GAME_FIBER_STACK_ABORT     (28u * 1024u * 1024u)
++#endif
++#define GAME_FIBER_STACK_WARN_STEP (GAME_FIBER_STACK_SIZE / 32u)
++#define GAME_FIBER_STACK_ABORT     (GAME_FIBER_STACK_SIZE / 8u * 7u)
+ 
+ static uintptr_t s_game_stack_top = 0;
+ static size_t    s_game_stack_last_report = 0;
+diff -ru --unidirectional-new-file '--exclude=.git' '--exclude=*.o' s/segagenesisrecomp/runner/sim_step.c w/engine/runner/sim_step.c
+--- s/segagenesisrecomp/runner/sim_step.c	2026-12-23 13:04:27.557194910 +0000
++++ w/engine/runner/sim_step.c	2026-12-23 15:18:48.304394543 +0000
+@@ -79,6 +79,10 @@
+     glue_sched_frame_begin();        /* scheduler rule: busy-wait streaks restart */
+     machine_run_frame_ex(hooks->sink, hooks->sink_user, hooks->producer);
+ 
++#ifdef GENESIS_EXTERNAL_AUDIO
++    /* The host renders this frame's chip writes on another core. */
++    { extern void genesis_external_audio_frame(void); genesis_external_audio_frame(); }
++#else
+     {
+         GenesisSimAudio scratch = { s_scratch_fm, SIM_SCRATCH_FM_FRAMES, NULL,
+                                     s_scratch_psg, SIM_SCRATCH_PSG_FRAMES, NULL };
+@@ -94,6 +98,7 @@
+         if (a->fm_count)  *a->fm_count  = fm_n;
+         if (a->psg_count) *a->psg_count = psg_n;
+     }
++#endif
+     if (hooks->post_drain && !hooks->post_drain(hooks->ctx)) {
+         gstage_leave(outer);
+         (void)gstage_set_fine(fine);
+diff -ru --unidirectional-new-file '--exclude=.git' '--exclude=*.o' s/segagenesisrecomp/runner/video/genesis_machine.c w/engine/runner/video/genesis_machine.c
+--- s/segagenesisrecomp/runner/video/genesis_machine.c	2026-12-23 13:04:27.560248647 +0000
++++ w/engine/runner/video/genesis_machine.c	2026-12-23 20:16:32.803311531 +0000
+@@ -3,6 +3,7 @@
+  * Per-scanline frame loop driving the recompiled 68K (glue fiber), the superzazu
+  * Z80, and our VDP, delivering V/H interrupts. Original implementation.
+  */
++#include "genesis_vdp_fast_api.h"
+ #include "genesis_machine.h"
+ #if GENESIS_HD_JOBS
+ #include "genesis_raster_jobs.h"
+@@ -160,6 +161,7 @@
+  * guest CRAM; host colors are copied after drawing each row. All output
+  * indices still use the same branch-free lookup. */
+ static uint32_t s_cram_argb[GVDP_OUTPUT_PALETTE_SIZE];
++static int s_colours_new;                             /* since the last queued line */
+ 
+ /* lvl: 0 = normal, 1 = shadow, 2 = highlight (matches GENESIS_DAC_*). Uses the
+  * authentic nonlinear Genesis DAC ladder (genesis_dac.h), not linear ×36. */
+@@ -171,6 +173,7 @@
+ {
+     (void)u;
+     if (idx >= GVDP_CRAM_ENTRIES) return;
++    s_colours_new = 1;
+     s_cram_argb[idx]                          = bgr9_to_argb(bgr9, 0);
+     s_cram_argb[idx + GVDP_PALETTE_SHADOW]    = bgr9_to_argb(bgr9, 1);
+     s_cram_argb[idx + GVDP_PALETTE_HIGHLIGHT] = bgr9_to_argb(bgr9, 2);
+@@ -732,10 +735,20 @@
+             for (int sub = 0; sub <= dbl; sub++) {
+                 int row = (line << dbl) + sub;
+                 if (!sink) {
++#if GENESIS_FAST_SCANLINE
++                    if (!gvdp_fast_evaluate(&m->vdp, row))
++#endif
+                     gvdp_evaluate_scanline(&m->vdp, row);
+                     gunit_add(GUNIT_VDP_EVAL_ROWS, 1);
+                     continue;
+                 }
++#if GENESIS_FAST_SCANLINE
++                if (pixels && pixels->rgb565 && !producer && row < pixels->rgb565_rows) {
++                    int w = gvdp_lines_add(&m->vdp, row, pixels->rgb565 + (size_t)row * pixels->rgb565_stride,
++                                           s_cram_argb, s_colours_new);
++                    if (w) { s_colours_new = 0; pixels->queued(pixels->user, row, w); continue; }
++                }
++#endif
+                 NativeRowContext native = { &m->vdp, row, 0, 0, 0, idxbuf, rowbuf, NULL };
+                 int custom = producer ? producer->enabled(producer_user) : 0;
+                 if (custom) {
+diff -ru --unidirectional-new-file '--exclude=.git' '--exclude=*.o' s/segagenesisrecomp/runner/video/genesis_machine.h w/engine/runner/video/genesis_machine.h
+--- s/segagenesisrecomp/runner/video/genesis_machine.h	2026-12-23 13:04:27.560248647 +0000
++++ w/engine/runner/video/genesis_machine.h	2026-12-23 20:16:32.802725571 +0000
+@@ -44,6 +44,11 @@
+     GenesisScanlineSink argb;
+     void (*indexed)(void *user,int line,const uint8_t *indices,int width,const uint32_t *palette);
+     int (*accepts)(void *user,int line,int width);
++    /* Optional RGB565 target: rows the scanline queue can take go straight there
++     * (genesis_vdp_fast_api.h); the caller waits for the queue after the frame. */
++    uint16_t *rgb565;
++    int rgb565_stride, rgb565_rows;
++    void (*queued)(void *user,int line,int width);
+ } GenesisIndexedSink;
+ void genesis_indexed_sink_adapter(void *ctx,int line,const uint32_t *argb,int width);
+ 
+diff -ru --unidirectional-new-file '--exclude=.git' '--exclude=*.o' s/segagenesisrecomp/runner/video/genesis_vdp.c w/engine/runner/video/genesis_vdp.c
+--- s/segagenesisrecomp/runner/video/genesis_vdp.c	2026-12-23 13:04:27.560248647 +0000
++++ w/engine/runner/video/genesis_vdp.c	2026-12-23 20:26:36.142236510 +0000
+@@ -16,6 +16,7 @@
+ #include "genesis_vdp_compose.h"
+ #include "genesis_dac.h"
+ #include <string.h>
++#include <stdio.h>
+ #if GENESIS_HD_JOBS
+ #include "genesis_raster_jobs.h"
+ #else
+@@ -176,10 +177,17 @@
+ int gvdp_interlace_double(const GVDP *v){ return MODE4_IM2(v) ? 1 : 0; }
+ int gvdp_output_height(const GVDP *v) { return gvdp_screen_height(v) << gvdp_interlace_double(v); }
+ 
++#if GENESIS_FAST_SCANLINE
++#include "genesis_vdp_fast_api.h"
++#define LINES_SYNC(v) gvdp_lines_sync(v)
++#else
++#define LINES_SYNC(v) ((void)0)
++#endif
+ /* ---- VRAM/CRAM/VSRAM word access ------------------------------------------ */
+ /* VRAM word write carries the documented byte-swap on odd addresses. */
+ static void vram_write_word(GVDP *v, uint16_t addr, uint16_t value)
+ {
++    LINES_SYNC(v);
+     uint16_t a = addr & 0xFFFE;
+     if (addr & 1) { v->vram[a] = (uint8_t)value; v->vram[(uint16_t)(a + 1)] = (uint8_t)(value >> 8); }
+     else          { v->vram[a] = (uint8_t)(value >> 8); v->vram[(uint16_t)(a + 1)] = (uint8_t)value; }
+@@ -287,6 +295,7 @@
+ 
+ static void dma_run_vram_copy(GVDP *v)
+ {
++    LINES_SYNC(v);
+     uint32_t len = dma_length(v);
+     uint16_t src = (uint16_t)(((uint32_t)REG_DMA_SRC_LO(v)) | ((uint32_t)REG_DMA_SRC_MID(v) << 8));
+     while (len--) {
+@@ -444,6 +453,8 @@
+ {
+     /* Reading the control port resets the write FSM and clears the V-int flag. */
+     v->control_pending = 0;
++    /* The two sprite flags of lines still being painted arrive with the next
++     * video memory write or at the end of the frame; Sonic 1 and 2 never test them. */
+     uint16_t s = 0x3400;                 /* open-bus pattern in the high bits  */
+     s |= 0x0200;                         /* FIFO empty                         */
+     if (v->vint_pending)     s |= 0x0080;
+@@ -1156,13 +1167,44 @@
+     return (int)row->width;
+ }
+ 
++#if GENESIS_FAST_SCANLINE
++#include "genesis_vdp_fast.h"
++#endif
++
+ /* Render one OUTPUT row. `line` is a raster line normally; in interlace
+  * mode 2 it is a double-res row (0..447) — the scheduler calls this twice
+  * per raster line. Raster-indexed lookups (hscroll table, window boundary)
+  * use the raster line; plane/sprite vertical addressing runs in double-res
+  * space with 8x16 cells. */
++static int general_scanline(GVDP *v, int line, uint8_t *out);
+ int gvdp_render_scanline(GVDP *v, int line, uint8_t *out)
+ {
++#if GENESIS_FAST_SCANLINE
++    if (fast_ok(v)) {
++#if GVDP_FAST_CHECK
++        static uint8_t want[GVDP_MAX_WIDTH]; static unsigned lines, wrong;
++        const uint8_t o0 = v->sprite_overflow, c0 = v->sprite_collision;
++        int n = general_scanline(v, line, want);
++        const uint8_t o1 = v->sprite_overflow, c1 = v->sprite_collision;
++        v->sprite_overflow = o0; v->sprite_collision = c0;
++        int m = fast_scanline(v, line, out);
++        lines++;
++        if (n != m || memcmp(want, out, (size_t)n) || o1 != v->sprite_overflow || c1 != v->sprite_collision) {
++            int x = 0; while (x < n && want[x] == out[x]) x++;
++            if (wrong++ < 20) fprintf(stderr, "[fast] line %d differs at %d (%02X, want %02X) w %d/%d flags %d%d want %d%d\n",
++                                      line, x, out[x], want[x], m, n, v->sprite_overflow, v->sprite_collision, o1, c1);
++        }
++        if (lines % 100000 == 0) fprintf(stderr, "[fast] %u lines compared, %u differ\n", lines, wrong);
++        return m;
++#else
++        return fast_scanline(v, line, out);
++#endif
++    }
++#endif
++    return general_scanline(v, line, out);
++}
++static int general_scanline(GVDP *v, int line, uint8_t *out)
++{
+     int w = gvdp_screen_width(v);
+     int content_extra = clamp_ws_extra(w);  /* genuine widened content per side; 0 = authentic */
+     int content_block = w + 2 * content_extra;
+diff -ru --unidirectional-new-file '--exclude=.git' '--exclude=*.o' s/segagenesisrecomp/runner/video/genesis_vdp_fast.h w/engine/runner/video/genesis_vdp_fast.h
+--- s/segagenesisrecomp/runner/video/genesis_vdp_fast.h	1970-01-01 00:00:00.000000000 +0000
++++ w/engine/runner/video/genesis_vdp_fast.h	2026-12-23 20:41:02.884683186 +0000
+@@ -0,0 +1,359 @@
++/* genesis_vdp_fast.h - one scanline by painting whole tile rows back to front,
++ * and a queue that lets another core do it. Included by genesis_vdp.c. Same
++ * picture and status flags as gvdp_render_scanline's general path (which still
++ * draws interlaced, widened or host-art lines); build with
++ * -DGVDP_FAST_CHECK=1 to compare every line. */
++/* What a line needs besides video memory. Field names match GVDP for the REG_ macros. */
++typedef struct {
++    const uint8_t *vram;
++    uint8_t  reg[GVDP_NUM_REGISTERS];
++    uint16_t vsram[GVDP_VSRAM_ENTRIES];
++    uint8_t  sprite_overflow, sprite_collision;
++} FastView;
++static uint16_t s_f_px[2][256], s_f_mk[2][256];      /* [flip][byte]: two pixels, and their opaque mask */
++typedef struct { int16_t x; uint8_t pal, flip, clip0, clip1; uint32_t bits; } FastTile;
++/* Working space of one line; each core that paints has its own. */
++typedef struct {
++    uint8_t line[8 + GVDP_MAX_WIDTH + 16] __attribute__((aligned(8)));
++    uint8_t spr[GVDP_MAX_WIDTH + 8] __attribute__((aligned(8)));   /* 0x40 set, 0x80 priority, colour */
++    uint8_t norm[8 + GVDP_MAX_WIDTH + 16], ohi[8 + GVDP_MAX_WIDTH + 16];   /* shadow mode: a priority
++                                                 cell is here; an opaque priority pixel is here */
++    FastTile hi[2][128];
++    int hin[2];
++    uint8_t overflow, collision;                 /* of the lines painted since the last sync */
++} FastSpace;
++static FastSpace s_space[2];                     /* the game's core, the painting core */
++
++static void fast_init(void)
++{
++    for (int b = 0; b < 256; b++) {
++        unsigned h = (unsigned)b >> 4, l = (unsigned)b & 15;
++        s_f_px[0][b] = (uint16_t)(h | l << 8);
++        s_f_px[1][b] = (uint16_t)(l | h << 8);
++        s_f_mk[0][b] = (uint16_t)((h ? 0xFF : 0) | (l ? 0xFF00 : 0));
++        s_f_mk[1][b] = (uint16_t)((l ? 0xFF : 0) | (h ? 0xFF00 : 0));
++    }
++}
++static inline void fast_put4(uint8_t *o, unsigned b0, unsigned b1, unsigned flip, uint32_t pal)
++{
++    uint32_t mk = s_f_mk[flip][b0] | (uint32_t)s_f_mk[flip][b1] << 16;
++    if (!mk) return;
++    uint32_t v = (s_f_px[flip][b0] | (uint32_t)s_f_px[flip][b1] << 16) | pal;
++    if (mk != 0xFFFFFFFFu) { uint32_t old; memcpy(&old, o, 4); v = (v & mk) | (old & ~mk); }
++    memcpy(o, &v, 4);
++}
++/* bits = the four pattern bytes, first byte on top */
++static inline void fast_tile(uint8_t *o, uint32_t bits, unsigned flip, unsigned pal, int c0, int c1)
++{
++    if (c0 == 0 && c1 == 8) {
++        uint32_t p = pal * 0x01010101u;
++        if (!flip) { fast_put4(o, bits >> 24, bits >> 16 & 255, 0, p); fast_put4(o + 4, bits >> 8 & 255, bits & 255, 0, p); }
++        else       { fast_put4(o, bits & 255, bits >> 8 & 255, 1, p); fast_put4(o + 4, bits >> 16 & 255, bits >> 24, 1, p); }
++        return;
++    }
++    for (int i = c0; i < c1; i++) {
++        unsigned n = bits >> (28 - (i ^ (flip ? 7 : 0)) * 4) & 15;
++        if (n) o[i] = (uint8_t)(pal | n);
++    }
++}
++static inline uint32_t fast_be32(const uint8_t *p)
++{ return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
++
++/* Low-priority tiles of [x0,x1) are painted, high-priority ones kept for later. */
++static void fast_plane(FastSpace *f_, const FastView *v, unsigned sh, unsigned layer, uint16_t base, int wt, int ht,
++                       int px, int py, int im2, int x0, int x1)
++{
++    const int shift = im2 ? 4 : 3, fym = (1 << shift) - 1, tb = im2 ? 6 : 5, mask = wt - 1;
++    py &= (ht << shift) - 1;
++    const uint16_t row = (uint16_t)(base + (py >> shift) * wt * 2);
++    const int fy0 = py & fym;
++    int col = px >> 3, x = x0 - (px & 7);
++    for (; x < x1; x += 8, col++) {
++        const uint8_t *n = v->vram + (uint16_t)(row + (col & mask) * 2);
++        unsigned e = (unsigned)n[0] << 8 | n[1];
++        unsigned fy = (e & 0x1000) ? (unsigned)(fy0 ^ fym) : (unsigned)fy0;
++        uint32_t bits = fast_be32(v->vram + (uint16_t)(((e & 0x7FF) << tb) + fy * 4));
++        if (!bits && !(sh & e >> 15)) continue;
++        int c0 = x < x0 ? x0 - x : 0, c1 = x + 8 > x1 ? x1 - x : 8;
++        if (sh & e >> 15) { memset(f_->norm + 8 + x + c0, 1, (size_t)(c1 - c0)); if (!bits) continue; }
++        unsigned pal = e >> 9 & 0x30, flip = e >> 11 & 1;
++        if (e & 0x8000) {
++            FastTile *t = &f_->hi[layer][f_->hin[layer]++];
++            t->x = (int16_t)x; t->pal = (uint8_t)pal; t->flip = (uint8_t)flip;
++            t->clip0 = (uint8_t)c0; t->clip1 = (uint8_t)c1; t->bits = bits;
++        } else fast_tile(f_->line + 8 + x, bits, flip, pal, c0, c1);
++    }
++}
++static void fast_high(FastSpace *f_, unsigned layer, unsigned sh)
++{
++    for (int i = 0; i < f_->hin[layer]; i++) {
++        const FastTile *t = &f_->hi[layer][i];
++        fast_tile(f_->line + 8 + t->x, t->bits, t->flip, t->pal, t->clip0, t->clip1);
++        if (sh) fast_tile(f_->ohi + 8 + t->x, t->bits, t->flip, 0x40, t->clip0, t->clip1);
++    }
++}
++
++/* Same walk, limits and flags as sprite_render_slice. Returns which priorities
++ * are present (1 low, 2 high) and the touched columns. */
++static unsigned fast_sprites(FastSpace *f_, FastView *v, int line, int w, int im2, int *lo, int *hi)
++{
++    const int h40 = MODE4_H40(v), max_s = h40 ? 80 : 64, max_l = h40 ? 20 : 16;
++    const int shift = im2 ? 4 : 3, tb = im2 ? 6 : 5, org = im2 ? 256 : 128;
++    const uint8_t *vram = v->vram;
++    const uint16_t sat = (uint16_t)((REG_SPRITE_NT(v) & 0x7F) << 9);
++    int link = 0, on = 0, budget = w, mn = w, mx = 0;
++    unsigned seen = 0;
++    for (int n = 0; n < max_s; n++) {
++        const uint8_t *e = vram + (uint16_t)(sat + link * 8);   /* entries never straddle the wrap */
++        int dy = line - ((((e[0] & 3) << 8) | e[1]) - org);
++        int height = ((e[2] & 3) + 1) << shift;
++        link = e[3] & 0x7F;
++        if ((unsigned)dy < (unsigned)height) {
++            if (++on > max_l) { v->sprite_overflow = 1; break; }
++            unsigned attr = (unsigned)e[4] << 8 | e[5];
++            int xw = ((e[6] & 3) << 8) | e[7];
++            if (xw == 0 && on > 1) break;
++            int sx = xw - 128, vsz = (e[2] & 3) + 1, hsz = (e[2] >> 2 & 3) + 1, width = hsz * 8;
++            if (sx < w && sx + width > 0) {
++                int iy = (attr & 0x1000) ? height - 1 - dy : dy;
++                int cy = iy >> shift, fy = iy & ((1 << shift) - 1);
++                unsigned flip = attr >> 11 & 1;
++                uint8_t tag = (uint8_t)(0x40 | (attr >> 9 & 0x30) | (attr >> 8 & 0x80));
++                seen |= (attr & 0x8000) ? 2u : 1u;
++                if (sx < mn) mn = sx;
++                if (sx + width > mx) mx = sx + width;
++                for (int c = 0; c < hsz; c++) {
++                    int x = sx + c * 8;
++                    if (x >= w || x <= -8) continue;
++                    unsigned tile = ((attr & 0x7FF) + (unsigned)((flip ? hsz - 1 - c : c) * vsz + cy)) & 0x7FF;
++                    uint32_t bits = fast_be32(vram + (uint16_t)((tile << tb) + (unsigned)fy * 4));
++                    if (!bits) continue;
++                    if (flip) {                       /* nibbles the other way round */
++                        bits = (bits >> 4 & 0x0F0F0F0Fu) | (bits & 0x0F0F0F0Fu) << 4;
++                        bits = __builtin_bswap32(bits);
++                    }
++                    int i = 0, end = 8;
++                    if (x < 0) i = -x;
++                    if (x + 8 > w) end = w - x;
++                    uint8_t *o = f_->spr + x;
++                    for (; i < end; i++) {
++                        unsigned nib = bits >> (28 - i * 4) & 15;
++                        if (!nib) continue;
++                        if (o[i]) v->sprite_collision = 1;
++                        else o[i] = (uint8_t)(tag | nib);
++                    }
++                }
++            }
++            budget -= width;
++            if (budget <= 0) { v->sprite_overflow = 1; break; }
++        }
++        if (!link) break;
++    }
++    *lo = mn < 0 ? 0 : mn & ~3; *hi = mx > w ? w : mx;
++    return seen;
++}
++static void fast_sprite_layer(FastSpace *f_, uint8_t want, int lo, int hi, unsigned ops)
++{
++    for (int x = lo; x < hi; x += 4) {
++        uint32_t four; memcpy(&four, f_->spr + x, 4);
++        if (!four) continue;
++        for (int k = 0; k < 4; k++) { uint8_t p = f_->spr[x + k]; if ((p & 0xC0) == want && (p & 0x3Fu) < ops) f_->line[8 + x + k] = p & 0x3F; }
++    }
++}
++
++/* Shadow/highlight: 0 shadow, 1 normal, 2 highlight, as gvdp_shadow_level. */
++static void fast_shade(FastSpace *f_, int w)
++{
++    for (int x = 0; x < w; x++) {
++        const unsigned p = f_->spr[x], normal = f_->norm[8 + x];
++        unsigned level = normal;
++        if (p && ((p & 0x80) || !f_->ohi[8 + x])) {
++            const unsigned c = p & 0x3F;
++            level = c == 63 ? 0 : c == 62 ? normal + 1 : (p >> 7) | normal | ((c & 15) == 14);
++        }
++        if (level == 2) f_->line[8 + x] += GVDP_PALETTE_HIGHLIGHT;
++        else if (!level) f_->line[8 + x] += GVDP_PALETTE_SHADOW;
++    }
++}
++static inline int fast_be16(const uint8_t *vram, unsigned a) { a &= 0xFFFF; return vram[a] << 8 | vram[(a + 1) & 0xFFFF]; }
++
++static int fast_ok(const GVDP *v)
++{
++    return !s_ws_extra && !s_ws_canvas_w && !s_ws_bgdiag && !s_host_sprites && !s_ext_tiles &&
++           !s_sprite_patterns[0] && !s_sprite_patterns[1] && !s_unlimited_sprites &&
++           !gvdp_hd_capturing();
++}
++static void fast_view(FastView *f, const GVDP *v)
++{
++    f->vram = v->vram;
++    memcpy(f->reg, v->reg, sizeof f->reg);
++    memcpy(f->vsram, v->vsram, sizeof f->vsram);
++    f->sprite_overflow = f->sprite_collision = 0;
++}
++/* Paints line `line` into f_->line + 8; returns its width. In interlace mode 2
++ * `line` counts 448 rows of 8x16 cells; scroll and window tables go by raster line. */
++static int fast_paint(FastSpace *f_, FastView *v, int line)
++{
++    const int h40 = MODE4_H40(v) != 0, w = h40 ? 320 : 256;
++    memset(f_->line + 8, REG_BACKDROP(v) & 0x3F, (size_t)w);
++    if (!(v->reg[1] & 0x40)) return w;
++    const unsigned sh = MODE4_SHI(v) != 0;
++    const int wt = plane_tiles(REG_PLANE_SIZE(v) & 3), ht = plane_tiles((REG_PLANE_SIZE(v) >> 4) & 3);
++    const uint16_t base_a = (uint16_t)((REG_PLANEA_NT(v) & 0x38) << 10);
++    const uint16_t base_b = (uint16_t)((REG_PLANEB_NT(v) & 0x07) << 13);
++    const uint16_t base_w = (uint16_t)((REG_WINDOW_NT(v) & (h40 ? 0x3E : 0x3F)) << 10);
++    const unsigned hbase = (REG_HSCROLL_NT(v) & 0x3F) << 10;
++    const int im2 = MODE4_IM2(v), rline = im2 ? line >> 1 : line, vm = im2 ? 0x7FF : 0x3FF;
++    const int hmode = REG_MODE3(v) & 3, hidx = hmode == 0 ? 0 : hmode == 2 ? rline & ~7 : rline;
++    const int hs_a = fast_be16(v->vram, hbase + (unsigned)hidx * 4) & 0x3FF;
++    const int hs_b = fast_be16(v->vram, hbase + (unsigned)hidx * 4 + 2) & 0x3FF;
++    const int cells2 = (REG_MODE3(v) & 4) != 0;
++    const unsigned wx = REG_WINDOW_X(v), wy = REG_WINDOW_Y(v);
++    const int win_x = (wx & 0x1F) * 16, win_y = (wy & 0x1F) * 8;
++    const int full_win = (wy & 0x80) ? rline >= win_y : rline < win_y;
++    int a0 = 0, a1 = w, w0 = 0, w1 = 0;               /* plane A and window columns */
++    if (full_win) { a1 = 0; w1 = w; }
++    else if (wx & 0x80) { w0 = win_x < w ? win_x : w; w1 = w; a1 = w0; }
++    else { w1 = win_x < w ? win_x : w; a0 = w1; }
++
++    f_->hin[0] = f_->hin[1] = 0;
++    if (sh) { memset(f_->norm, 0, sizeof f_->norm); memset(f_->ohi, 0, sizeof f_->ohi); }
++    if (!cells2) {
++        fast_plane(f_, v, sh, 1, base_b, wt, ht, -hs_b & 1023, line + (v->vsram[1] & vm), im2, 0, w);
++        if (a1 > a0) fast_plane(f_, v, sh, 0, base_a, wt, ht, (a0 - hs_a) & 1023, line + (v->vsram[0] & vm), im2, a0, a1);
++    } else {
++        for (int x = 0; x < w; x += 16) {
++            const int c = (x >> 4) * 2;
++            fast_plane(f_, v, sh, 1, base_b, wt, ht, (x - hs_b) & 1023, line + (v->vsram[(c + 1) % GVDP_VSRAM_ENTRIES] & vm), im2, x, x + 16);
++        }
++        for (int x = a0; x < a1; x += 16)             /* window edges fall on 16-pixel steps */
++            fast_plane(f_, v, sh, 0, base_a, wt, ht, (x - hs_a) & 1023, line + (v->vsram[(x >> 4) * 2 % GVDP_VSRAM_ENTRIES] & vm), im2, x, x + 16);
++    }
++    if (w1 > w0) fast_plane(f_, v, sh, 0, base_w, h40 ? 64 : 32, ht, w0, line, im2, w0, w1);
++
++    int lo, hi;
++    const unsigned seen = fast_sprites(f_, v, line, w, im2, &lo, &hi), ops = sh ? 62 : 64;
++    if (seen & 1) fast_sprite_layer(f_, 0x40, lo, hi, ops);
++    fast_high(f_, 1, sh);
++    fast_high(f_, 0, sh);
++    if (seen & 2) fast_sprite_layer(f_, 0xC0, lo, hi, ops);
++    if (sh) fast_shade(f_, w);
++    if (seen) memset(f_->spr + lo, 0, (size_t)(hi - lo));
++    return w;
++}
++static int fast_scanline(GVDP *v, int line, uint8_t *out)
++{
++    FastView f;
++    gvdp_lines_sync(v);
++    FastSpace *f_ = &s_space[0];
++    if (!s_f_mk[0][1]) fast_init();
++    fast_view(&f, v);
++    const int w = fast_paint(f_, &f, line);
++    v->sprite_overflow |= f.sprite_overflow; v->sprite_collision |= f.sprite_collision;
++    memcpy(out, f_->line + 8, (size_t)w);
++    return w;
++}
++
++/* ---- the queue ------------------------------------------------------------------
++ * The machine adds a line with its registers, scroll and palette; a worker on
++ * another core paints it, helped by the game's core whenever that has to wait.
++ * Video memory is not copied: every write to it first
++ * waits until the queue is empty. */
++typedef struct { FastView view; const uint16_t *pal; uint16_t *out; int line; } LineJob;
++#define LINE_JOBS 512u
++static LineJob s_jobs[LINE_JOBS];
++#define LINE_PALS 256u
++static uint16_t s_job_pal[LINE_PALS][GVDP_TOTAL_PALETTE];
++static unsigned s_job_pal_n;
++static volatile uint32_t s_taken;                     /* lines some core has started on */
++volatile uint32_t gvdp_lines_added, gvdp_lines_done;
++uint32_t gvdp_lines_synced, gvdp_lines_waits;
++void (*gvdp_lines_wake)(void), (*gvdp_lines_pause)(void);
++int (*gvdp_lines_busy)(void);
++uint64_t (*gvdp_lines_clock)(void), gvdp_lines_waited;
++int gvdp_lines_worker;                                /* a thread runs gvdp_lines_run */
++
++static int lines_take(uint32_t *n)
++{
++    do { *n = s_taken; if (*n == gvdp_lines_added) return 0; } while (!__sync_bool_compare_and_swap(&s_taken, *n, *n + 1));
++    __sync_synchronize();
++    return 1;
++}
++static void lines_paint(FastSpace *f_, uint32_t n)
++{
++    LineJob *j = &s_jobs[n % LINE_JOBS];
++    const int w = fast_paint(f_, &j->view, j->line);
++    f_->overflow |= j->view.sprite_overflow; f_->collision |= j->view.sprite_collision;
++    const uint16_t *t = j->pal;
++    const uint8_t *i = f_->line + 8;
++    uint16_t *o = j->out;
++    for (int x = 0; x < w; x += 8, i += 8, o += 8) {
++        o[0] = t[i[0]]; o[1] = t[i[1]]; o[2] = t[i[2]]; o[3] = t[i[3]];
++        o[4] = t[i[4]]; o[5] = t[i[5]]; o[6] = t[i[6]]; o[7] = t[i[7]];
++    }
++    __sync_fetch_and_add(&gvdp_lines_done, 1);   /* a full barrier: the pixels are out before it counts */
++}
++void gvdp_lines_run(void)
++{
++    uint32_t n;
++    while (!(gvdp_lines_busy && gvdp_lines_busy()) && lines_take(&n)) lines_paint(&s_space[1], n);
++}
++void gvdp_lines_wait(GVDP *v)
++{
++    uint32_t n;
++    if (!s_f_mk[0][1]) fast_init();
++    if (gvdp_lines_worker && gvdp_lines_done != gvdp_lines_added) {
++        gvdp_lines_waits++;
++        const uint64_t t = gvdp_lines_clock ? gvdp_lines_clock() : 0;
++        while (lines_take(&n)) lines_paint(&s_space[0], n);          /* this core helps */
++        for (unsigned k = 0; gvdp_lines_done != gvdp_lines_added; ) {   /* the other one's last line */
++#if defined(__arm__)
++            __asm__ volatile("yield");
++#endif
++            if (++k > 1000 && gvdp_lines_pause) gvdp_lines_pause();
++        }
++        if (gvdp_lines_clock) gvdp_lines_waited += gvdp_lines_clock() - t;
++    }
++    while (lines_take(&n)) lines_paint(&s_space[0], n);
++    __sync_synchronize();
++    for (int k = 0; k < 2; k++) {
++        v->sprite_overflow |= s_space[k].overflow; v->sprite_collision |= s_space[k].collision;
++        s_space[k].overflow = s_space[k].collision = 0;
++    }
++    gvdp_lines_synced = gvdp_lines_added;
++}
++int gvdp_lines_add(GVDP *v, int line, uint16_t *out, const uint32_t *argb, int palette_changed)
++{
++    if (!fast_ok(v)) return 0;
++    if (!s_f_mk[0][1]) fast_init();              /* before the other core needs it */
++    if (gvdp_lines_added - gvdp_lines_done >= LINE_JOBS - 1) gvdp_lines_wait(v);
++    if (line == 0 || palette_changed || !s_job_pal_n) {
++        if (line == 0) { gvdp_lines_sync(v); s_job_pal_n = 0; }
++        else if (s_job_pal_n >= LINE_PALS) { gvdp_lines_sync(v); s_job_pal_n = 0; }
++        uint16_t *o = s_job_pal[s_job_pal_n++];
++        for (int i = 0; i < GVDP_TOTAL_PALETTE; i++) {
++            const uint32_t c = argb[i];
++            o[i] = (uint16_t)(((c >> 8) & 0xF800) | ((c >> 5) & 0x07E0) | ((c >> 3) & 0x1F));
++        }
++    }
++    LineJob *j = &s_jobs[gvdp_lines_added % LINE_JOBS];
++    fast_view(&j->view, v);
++    j->pal = s_job_pal[s_job_pal_n - 1]; j->out = out; j->line = line;
++    __sync_synchronize();
++    gvdp_lines_added++;
++    if (gvdp_lines_wake && (gvdp_lines_added & 7) == 0) gvdp_lines_wake();
++    return gvdp_screen_width(v);
++}
++/* An undrawn line still sets the sprite flags. */
++int gvdp_fast_evaluate(GVDP *v, int line)
++{
++    if (!fast_ok(v)) return 0;
++    if (!gvdp_display_enabled(v) || (v->sprite_overflow && v->sprite_collision)) return 1;   /* nothing can change */
++    gvdp_lines_sync(v);
++    FastView f; int lo, hi;
++    FastSpace *f_ = &s_space[0];
++    fast_view(&f, v);
++    if (fast_sprites(f_, &f, line, gvdp_screen_width(v), MODE4_IM2(v), &lo, &hi)) memset(f_->spr + lo, 0, (size_t)(hi - lo));
++    v->sprite_overflow |= f.sprite_overflow; v->sprite_collision |= f.sprite_collision;
++    return 1;
++}
+diff -ru --unidirectional-new-file '--exclude=.git' '--exclude=*.o' s/segagenesisrecomp/runner/video/genesis_vdp_fast_api.h w/engine/runner/video/genesis_vdp_fast_api.h
+--- s/segagenesisrecomp/runner/video/genesis_vdp_fast_api.h	1970-01-01 00:00:00.000000000 +0000
++++ w/engine/runner/video/genesis_vdp_fast_api.h	2026-12-23 20:41:02.884884042 +0000
+@@ -0,0 +1,27 @@
++/* genesis_vdp_fast_api.h - scanline queue for a drawing core, see genesis_vdp_fast.h */
++#ifndef GENESIS_VDP_FAST_API_H
++#define GENESIS_VDP_FAST_API_H
++#include "genesis_vdp.h"
++#ifdef __cplusplus
++extern "C" {
++#endif
++extern volatile uint32_t gvdp_lines_added, gvdp_lines_done;
++extern uint32_t gvdp_lines_synced;            /* lines whose flags are already in the VDP */
++extern int gvdp_lines_worker;                 /* 1: another thread calls gvdp_lines_run */
++extern void (*gvdp_lines_wake)(void);
++extern void (*gvdp_lines_pause)(void);       /* game side, while a wait drags on */
++extern int (*gvdp_lines_busy)(void);         /* worker: 1 = leave the lines to the game's core for now */
++extern uint64_t (*gvdp_lines_clock)(void), gvdp_lines_waited;   /* time the game side stood waiting */
++extern uint32_t gvdp_lines_waits;
++void gvdp_lines_run(void);                    /* worker: paint what is queued */
++void gvdp_lines_wait(GVDP *v);
++/* Queue one line as RGB565; 0 = not possible, draw it the general way. */
++int  gvdp_lines_add(GVDP *v, int line, uint16_t *out, const uint32_t *argb, int palette_changed);
++int  gvdp_fast_evaluate(GVDP *v, int line);
++/* Game side: before touching video memory or the sprite flags. */
++static inline void gvdp_lines_sync(GVDP *v)
++{ if (gvdp_lines_added != gvdp_lines_synced) gvdp_lines_wait(v); }
++#ifdef __cplusplus
++}
++#endif
++#endif
+diff -ru --unidirectional-new-file '--exclude=.git' '--exclude=*.o' s/segagenesisrecomp/runner/z80_recomp.c w/engine/runner/z80_recomp.c
+--- s/segagenesisrecomp/runner/z80_recomp.c	2026-12-23 13:04:27.560248647 +0000
++++ w/engine/runner/z80_recomp.c	2026-12-23 20:16:54.232207102 +0000
+@@ -32,24 +32,30 @@
+ void z80_recomp_restore_from_interpreter(const z80 *z)
+ {recomp_z80_from_interpreter(&g_z80,z);}
+ 
++static uint32_t s_side;                  /* writes and device reads so far */
++
+ uint8_t sms_read8(uint16_t addr)
+ {
++    if (addr >= 0x4000u) s_side++;
+     return gbus_z80_read(&g_machine.bus, addr);
+ }
+ 
+ void sms_write8(uint16_t addr, uint8_t value)
+ {
++    s_side++;
+     gbus_z80_write(&g_machine.bus, addr, value);
+ }
+ 
+ uint8_t sms_io_in(uint8_t port)
+ {
++    s_side++;
+     return gbus_z80_read(&g_machine.bus,
+                          (uint16_t)((g_z80.b << 8) | port));
+ }
+ 
+ void sms_io_out(uint8_t port, uint8_t value)
+ {
++    s_side++;
+     gbus_z80_write(&g_machine.bus,
+                    (uint16_t)((g_z80.b << 8) | port), value);
+ }
+@@ -101,6 +107,7 @@
+     z80 *fallback = &g_machine.z80;
+     recomp_z80_interpret_one(fallback,&g_z80);
+     s_fallback_steps++;
++    s_side++;
+ }
+ 
+ static void push16(uint16_t value)
+@@ -190,9 +197,29 @@
+      * bus operations, start stamp and IRQ acceptance; only defer the legacy
+      * representation that ordinary observers consume at the slice edge.
+      * Fallback explicitly materializes before entering the interpreter. */
++    /* A loop that came back to the same place with the same registers, wrote
++     * nothing and read only RAM will repeat until the slice ends, because the
++     * other CPU and new interrupts wait for that: whole turns are counted
++     * instead of run (R, cycles and step counts as if they had been). */
++    Z80State at; uint32_t at_side=0, at_done=0; uint64_t at_steps=0; int have=0;
+     while(done<target){
+         *master_offset=done*master_per_cycle;
++        const uint16_t pc=g_z80.pc;
+         done+=step_architecture();
++        if(g_z80.pc<=pc){
++            if(have && at.pc==g_z80.pc && at_side==s_side && !memcmp(&at,&g_z80,4)){
++                const uint8_t r=at.r; const uint64_t cyc=at.cyc;
++                at.r=g_z80.r; at.cyc=g_z80.cyc;
++                if(!memcmp(&at,&g_z80,sizeof at) && done<target && done>at_done){
++                    const uint32_t period=done-at_done, n=(target-done-1)/period;
++                    done+=n*period;
++                    s_native_steps+=n*(s_native_steps-at_steps);
++                    g_z80.cyc+=n*(g_z80.cyc-cyc);
++                    g_z80.r=(uint8_t)((g_z80.r&0x80u)|((g_z80.r+n*((g_z80.r-r)&0x7fu))&0x7fu));
++                }
++            }
++            at=g_z80; at_side=s_side; at_done=done; at_steps=s_native_steps; have=1;
++        }
+ #ifdef GEN_DEV_TRACE
+         /* Bus trace callbacks observe the previous completed instruction's
+          * legacy PC. Preserve that diagnostic contract in traced builds. */

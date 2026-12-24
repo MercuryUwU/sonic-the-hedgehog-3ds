@@ -1,0 +1,3 @@
+segagenesisrecomp d05bf12a6d4d4bd08a9dacfb0f06b18754c73a80
+SonicTheHedgehogRecomp f17bba28ab74f962a76bc210cc1152b0c2d27614
+SonicTheHedgehog2Recomp 76978ac45f52ab44662f33b06360308bc60039f1
