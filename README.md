@@ -8,7 +8,7 @@ The Genesis game, recompiled to run directly on the New 3DS. It is not an emulat
 
 ## Download
 
-- [Download 1.0 (.zip)](downloads/Sonic1-3DS-v1.0.zip): `.cia` for FBI and `.3dsx` for the Homebrew Launcher.
+- [Download 1.0 (.zip)](https://github.com/MercuryUwU/sonic-the-hedgehog-3ds/raw/main/downloads/Sonic1-3DS-v1.0.zip): `.cia` for FBI and `.3dsx` for the Homebrew Launcher.
 
 **No ROM is included.** You need your own copy: Sonic The Hedgehog, first release (REV00), 512 KB, CRC32 `F9394E97`.
 
